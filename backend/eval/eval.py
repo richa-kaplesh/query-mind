@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from core.eval_runs import meta_from_env, write_run
 
 # ---------- settings ----------
-BASE = "https://query-mind.onrender.com"
+BASE = os.environ.get("EVAL_BASE", "https://query-mind.onrender.com").rstrip("/")
 GATEWAY_URL = "https://llm-gateway-qewa.onrender.com/"   # put your gateway address here
 UPLOADS = "../uploads/"
 PAUSE_S = 5          # seconds to wait between questions (helps avoid 429s)

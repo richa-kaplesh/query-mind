@@ -34,6 +34,7 @@ from core.generator import Generator
 from core.retriever import HybridRetriever
 from core.logging_setup import session_id_var, SID_PREFIX_LEN
 from core.tools import data_inspect_tool
+from api.upload_limits import UploadTooLargeError, max_upload_bytes, save_upload
 
 log = logging.getLogger("router")
 
@@ -75,11 +76,16 @@ async def upload_document(
     if session.file_path:
         await asyncio.to_thread(_forget_file, session.file_path, session.file_type)
     folder = Path(settings.upload_dir)/session.id
-    shutil.rmtree(folder, ignore_errors=True)
+    await asyncio.to_thread(shutil.rmtree, folder, True)
     folder.mkdir(parents=True, exist_ok=True)
     file_path = folder/ f"{secrets.token_hex(8)}{ext}"
-    with open(file_path,"wb") as f:
-        shutil.copyfileobj(file.file, f)
+    try:
+        size = await asyncio.to_thread(save_upload, file.file, file_path, max_upload_bytes())
+    except UploadTooLargeError:
+        await asyncio.to_thread(shutil.rmtree, folder, True)
+        session.filename = session.file_path = session.file_type = session.schema = None
+        session.status, session.error = "empty", None
+        raise HTTPException(status_code=413, detail=f"File is larger than {settings.max_upload_mb} MB")
     session.filename = Path(file.filename).name
     session.file_path = str(file_path)
     session.file_type = ext
@@ -87,7 +93,7 @@ async def upload_document(
     session.error = None
     session.schema = None
 
-    log.info("upload received", extra={"fields": {"file_type": ext, "size_bytes": file_path.stat().st_size, "stored_as": file_path.name}})
+    log.info("upload received", extra={"fields": {"file_type": ext, "size_bytes": size, "stored_as": file_path.name}})
     background_tasks.add_task(ingest_document, session=session, app_state=request.app.state)
     return {"message":"File received, processing started","file":session.filename,"status":"processing"}
 
@@ -117,38 +123,42 @@ async def ingest_document(session: Session, app_state) -> None:
         else:
             log_stale()
 
-    log.info("ingest start", extra={"fields": {"file_type": my_type, "stored_as": Path(my_path).name}})
-    try:
-        if my_type == ".csv":
-            status, payload = await asyncio.to_thread(worker_manager.load_file, my_path)
-            if status == "error":
-                log.error(f"[INGEST] Worker failed to load {session.filename}: {payload}")
-                return fail("load_error")
-            if still_current():
-                session.schema = CSVSchema(**payload)
-                session.status = "ready"
-                done()
+    async with app_state.ingest_slots:
+        if not still_current():
+            return log_stale()
+        log.info("ingest start", extra={"fields": {"file_type": my_type, "stored_as": Path(my_path).name, "queued_ms": elapsed_ms()}})
+        started = time.perf_counter()
+        try:
+            if my_type == ".csv":
+                status, payload = await asyncio.to_thread(worker_manager.load_file, my_path)
+                if status == "error":
+                    log.error(f"[INGEST] Worker failed to load {session.filename}: {payload}")
+                    return fail("load_error")
+                if still_current():
+                    session.schema = CSVSchema(**payload)
+                    session.status = "ready"
+                    done()
+                else:
+                    log_stale()
             else:
-                log_stale()
-        else:
-            new_indexer = Indexer()
-            pipeline = IngestionPipeline(embedder=app_state.embedder, indexer=new_indexer)
-            await asyncio.to_thread(pipeline.ingest, my_path)
-            if still_current():
-                session.indexer = new_indexer
-                session.status = "ready"
-                done()
-            else:
-                log_stale()
-    except PDFPasswordProtectedError:
-        fail("password_protected")
-    except PDFCorruptError:
-        fail("corrupt_file")
-    except DocumentExtractionError:
-        fail("no_extractable_text")
-    except Exception as e:
-        log.error(f"[INGEST] Failed for {session.filename}: {e}", exc_info=True)
-        fail("unknown")
+                new_indexer = Indexer()
+                pipeline = IngestionPipeline(embedder=app_state.embedder, indexer=new_indexer)
+                await asyncio.to_thread(pipeline.ingest, my_path)
+                if still_current():
+                    session.indexer = new_indexer
+                    session.status = "ready"
+                    done()
+                else:
+                    log_stale()
+        except PDFPasswordProtectedError:
+            fail("password_protected")
+        except PDFCorruptError:
+            fail("corrupt_file")
+        except DocumentExtractionError:
+            fail("no_extractable_text")
+        except Exception as e:
+            log.error(f"[INGEST] Failed for {session.filename}: {e}", exc_info=True)
+            fail("unknown")
 
 
 def _make_tracer(trace_store, trace_id: str):
@@ -175,7 +185,7 @@ async def query_document_stream(body: QueryRequest, request: Request,session:Ses
     
     trace_store = request.app.state.trace_store
 
-    trace_id = trace_store.start_trace(session.filename, body.question)
+    trace_id = trace_store.start_trace(session.filename, body.question, session.id)
     tracer   = _make_tracer(trace_store, trace_id)
     started = time.perf_counter()
     log.info("query start", extra={"fields": {"file_type": file_type, "stored_as": Path(file_path).name}})

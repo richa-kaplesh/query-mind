@@ -1,3 +1,4 @@
+from pathlib import Path
 import fitz
 import pytest
 from core.exceptions import PDFCorruptError, PDFPasswordProtectedError
@@ -73,3 +74,89 @@ def test_normal_pdf_returns_text_and_metadata(tmp_path):
 #     assert len(result.pages) == 1
 #     assert result.pages[0].text == ""
 #     assert len(result.pages[0].metadata.warnings) >= 1
+
+class _Header:
+    def __init__(self, names, external=False):
+        self.names = names
+        self.external = external
+
+
+class _Table:
+    def __init__(self, rows, names, external=False):
+        self._rows = rows
+        self.header = _Header(names, external)
+
+    def extract(self):
+        return self._rows
+
+
+class _BrokenTable:
+    @property
+    def header(self):
+        raise RuntimeError("broken")
+
+
+def test_table_renders_as_markdown_without_tabulate():
+    table = _Table([["Fund", "Load"], ["A | B", "1%"], [None, "2\nyears"]], ["Fund", "Load"])
+    text = PDFExtractor()._render_table(table, [])
+    assert "| Fund | Load |" in text
+    assert "| A \\| B | 1% |" in text
+    assert "|  | 2 years |" in text
+
+
+def test_external_header_keeps_the_first_row():
+    table = _Table([["x", "1"]], ["name", "value"], external=True)
+    assert "| x | 1 |" in PDFExtractor()._render_table(table, [])
+
+
+def test_broken_table_goes_to_warnings_not_page_text():
+    warnings = []
+    assert PDFExtractor()._render_table(_BrokenTable(), warnings) == ""
+    assert warnings and "RuntimeError" in warnings[0]
+
+
+def _block(*lines):
+    return {"lines": [{"spans": [{"text": text, "size": size} for size, text in line]} for line in lines]}
+
+
+def test_big_font_facts_stay_in_the_body_text():
+    block = _block([(9.0, "23 Developed Markets"), (9.0, "I"), (9.0, "1,200+ constituents")])
+    text, heading = PDFExtractor()._classify_text_block(block, 7.0, "Our offerings")
+    assert "23 Developed Markets" in text and "1,200+ constituents" in text
+    assert heading == "Our offerings"
+
+
+def test_big_short_line_becomes_heading_and_is_kept():
+    block = _block([(11.0, "Why Developed Markets?")], [(7.0, "Because of growth.")])
+    text, heading = PDFExtractor()._classify_text_block(block, 7.0, None)
+    assert heading == "Why Developed Markets?"
+    assert "[[HEADING:Why Developed Markets?]]Why Developed Markets?" in text
+    assert "[[HEADING:Why Developed Markets?]]Because of growth." in text
+
+
+def test_heading_over_two_lines_is_joined():
+    block = _block([(18.0, "Your Gateway To")], [(18.0, "Global Opportunities")])
+    _, heading = PDFExtractor()._classify_text_block(block, 7.0, None)
+    assert heading == "Your Gateway To Global Opportunities"
+
+
+def test_mixed_size_line_is_body_not_heading():
+    block = _block([(9.0, "Exit Load:"), (7.0, "2% before 1 year")])
+    text, heading = PDFExtractor()._classify_text_block(block, 7.0, "Key Terms")
+    assert heading == "Key Terms"
+    assert "Exit Load: 2% before 1 year" in text
+
+
+LEAFLET = Path(__file__).resolve().parent.parent / "eval" / "Leaflet - HDFC International Funds - GIFT Outbound Retail - Class B.pdf"
+
+
+def test_page_text_is_unicode_normalised():
+    text = "\n".join(page.text for page in PDFExtractor().extract(str(LEAFLET)).pages)
+    assert "\ufb01" not in text
+    assert "Benefit from global growth" in text
+
+
+def test_leaflet_key_facts_reach_the_page_text():
+    text = "\n".join(page.text for page in PDFExtractor().extract(str(LEAFLET)).pages)
+    for fact in ["23 Developed Markets", "1,200+ constituents", "24 Emerging Markets", "1,100+ constituents"]:
+        assert fact in text

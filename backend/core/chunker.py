@@ -32,7 +32,7 @@ class TextChunker:
             else:
                 heading, content = current_heading, raw_line.strip()
 
-            if heading != current_heading and current_lines:
+            if heading != current_heading and current_lines and not self._continues(current_heading, heading):
                 sections.append((current_heading, current_lines))
                 current_lines = []
 
@@ -47,6 +47,10 @@ class TextChunker:
         for heading, section_lines in sections:
             chunks.extend(self._chunk_section(heading, section_lines, metadata))
         return chunks
+
+    @staticmethod
+    def _continues(current_heading: str | None, heading: str | None) -> bool:
+        return bool(current_heading and heading and heading.startswith(current_heading + " "))
 
     def _chunk_section(self, heading, lines: list[str], metadata: dict) -> list[dict]:
             chunks = []          # final list of chunk-dicts we'll return

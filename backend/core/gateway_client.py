@@ -12,8 +12,9 @@ log = logging.getLogger("gateway_client")
 
 
 class _CallBudget:
-    def __init__(self, limit: int):
+    def __init__(self, limit: int, ceiling: int | None = None):
         self.limit = limit
+        self.ceiling = max(limit, ceiling if ceiling is not None else limit)
         self.used = 0
 
 
@@ -48,11 +49,30 @@ async def aclose() -> None:
 
 
 def start_call_budget(limit: int | None = None) -> None:
-    _budget_var.set(_CallBudget(limit if limit is not None else settings.gateway_max_calls_per_request))
+    if limit is not None:
+        _budget_var.set(_CallBudget(limit))
+        return
+    base = min(settings.gateway_base_calls_per_request, settings.gateway_max_calls_per_request)
+    _budget_var.set(_CallBudget(base, settings.gateway_max_calls_per_request))
+
+
+def earn_more_calls(reason: str) -> bool:
+    budget = _budget_var.get()
+    if budget is None or budget.limit >= budget.ceiling:
+        return False
+    log.info("call budget raised", extra={"fields": {
+        "event": "budget_raised", "reason": reason, "from": budget.limit, "to": budget.ceiling, "used": budget.used,
+    }})
+    budget.limit = budget.ceiling
+    return True
 
 def calls_used() -> int:
     budget = _budget_var.get()
     return budget.used if budget else 0
+
+def calls_left() -> int | None:
+    budget = _budget_var.get()
+    return max(budget.limit - budget.used, 0) if budget else None
 
 async def complete(conversation_id: str, user_id: str, messages: list[dict],
                    tools: list[dict] | None = None, tool_choice: str | None = None,

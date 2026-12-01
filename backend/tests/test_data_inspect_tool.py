@@ -59,3 +59,11 @@ def test_cache_keeps_only_the_most_recent_files_and_evict_removes_one(tmp_path, 
     assert list(data_inspect_tool._CACHE) == [tools[1].file_path, tools[2].file_path]
     data_inspect_tool.evict(tools[2].file_path)
     assert list(data_inspect_tool._CACHE) == [tools[1].file_path]
+
+
+def test_reads_semicolon_latin1_files_like_the_worker(tmp_path):
+    path = tmp_path / "eu.csv"
+    path.write_bytes("city;price\nK\u00f6ln;10\nM\u00fcnchen;20\n".encode("latin-1"))
+    tool = DataInspectTool(str(path))
+    assert tool.run("columns") == "2 columns: city, price"
+    assert "K\u00f6ln" in tool.run("value_counts", "city")

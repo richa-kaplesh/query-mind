@@ -3,6 +3,7 @@ import numpy as np
 from rank_bm25 import BM25Okapi
 from typing import List
 from config import settings
+from core.text_tokens import tokenize
 
 class Indexer:
 
@@ -23,7 +24,7 @@ class Indexer:
         self.chunks.extend(chunks)             
 
         # rebuild BM25 over ALL chunks
-        tokenized = [chunk["text"].lower().split() for chunk in self.chunks]
+        tokenized = [tokenize(chunk["text"]) for chunk in self.chunks]
         self.bm25 = BM25Okapi(tokenized)
 
         # rebuild FAISS over ALL chunks

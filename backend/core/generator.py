@@ -5,7 +5,9 @@ from core import gateway_client
 from core.exceptions import GatewayError
 from core.token_utils import estimate_tokens
 from core.models import CSVSchema
-from core.answer_check import is_trivially_verified, is_non_answer, skip_blocker
+from core.answer_check import (
+    is_decline, is_non_answer, is_trivially_verified, numbers_from_schema, skip_blocker, unknown_terms,
+)
 from core.reviewer import ReviewResult
 from core.citations import finalize_citations
 from config import settings
@@ -17,6 +19,7 @@ import time
 log = logging.getLogger("generator")
 
 UNVERIFIED_NOTE = "\n\n_(This answer could not be fully verified — treat it with care.)_"
+TOOL_ERROR_PREFIXES = ("Error", "Rejected:")
 
 NON_ANSWER_FEEDBACK = (
     "Your answer only repeats a word or phrase from the question text and does not answer the data "
@@ -345,6 +348,17 @@ class Generator:
         )
 
     @staticmethod
+    def _call_key(raw_args: str) -> str:
+        try:
+            args = json.loads(raw_args)
+        except (json.JSONDecodeError, TypeError):
+            return raw_args
+        if not isinstance(args, dict):
+            return raw_args
+        cleaned = {k: v.strip() if isinstance(v, str) else v for k, v in args.items()}
+        return json.dumps(cleaned, sort_keys=True)
+
+    @staticmethod
     def _truncate(text: str, limit: int) -> str:
         if len(text) <= limit:
             return text
@@ -453,6 +467,12 @@ class Generator:
         iteration = 0
 
         for iteration in range(1, max_iterations + 1):
+            left = gateway_client.calls_left()
+            if tool_log and left is not None and left <= 1:
+                log.warning(f"[AGENT] {label}Call budget almost spent ({left} left) — keeping it for the final answer")
+                record(f"{label}budget_stop", {"iteration": iteration, "calls_left": left})
+                stop_reason = "budget"
+                break
             tag = f"{label}llm_call_{iteration}"
             record(tag, {"iteration": iteration, "messages": messages, "tools": tool_schema})
             log.info(f"[AGENT] {label}→ LLM call {iteration}/{max_iterations}")
@@ -525,7 +545,7 @@ class Generator:
             for tc in tool_calls:
                 call_id, tool_name, raw_args = self._tc_parts(tc)
 
-                key = (tool_name, raw_args)
+                key = (tool_name, self._call_key(raw_args))
                 if key in seen_calls:
                     log.info(f"[AGENT] {label}Repeated tool call '{tool_name}' — stopping loop instead of retrying blindly")
                     record(f"{label}duplicate_tool_call", {"tool_name": tool_name, "arguments": raw_args})
@@ -544,6 +564,8 @@ class Generator:
                     tool_log.append((tool_name, tool_input, tool_result))
                     record(f"{label}tool_input", {"tool_name": tool_name, "input": tool_input})
                     record(f"{label}tool_output", {"tool_name": tool_name, "result": tool_result})
+                    if tool_result.startswith(TOOL_ERROR_PREFIXES) and gateway_client.earn_more_calls("tool_error"):
+                        record(f"{label}budget_raised", {"reason": "tool_error", "calls_left": gateway_client.calls_left()})
                     log.info(
                         f"[AGENT] {label}Tool '{tool_name}' finished",
                         extra={"fields": {
@@ -569,7 +591,7 @@ class Generator:
                         record=lambda step, data: record(f"{label}{step}", data),
                     )
                 except Exception as e:
-                    if isinstance(e, GatewayError) and e.fatal:
+                    if isinstance(e, GatewayError) and e.fatal and e.reason != "budget":
                         log.error(f"[AGENT] {label}Gateway failed (status={e.status}) on forced answer — stopping: {e}")
                         record(f"{label}agent_error", {"error": str(e), "status": e.status})
                         raise
@@ -767,6 +789,7 @@ class Generator:
             reviewer, review_fn, messages, tool_schema, conversation_id, user_id, tracer, token_tracker,
             tool_log, answer, stop_reason,
             system_prompt=AGENTIC_RAG_SYSTEM_PROMPT, purpose_prefix="rag", record=record,
+            question=query,
         )
 
         tools_used = [name for name, _, _ in tool_log]
@@ -862,6 +885,26 @@ class Generator:
             )
             record("review_not_skipped", {"reason": blocker})
 
+        if settings.reviewer_skip_rules_enabled and question is not None and schema_text is not None and not tool_log:
+            reason = None
+            if settings.reviewer_skip_declines and is_decline(answer) and unknown_terms(question, schema_text):
+                reason = "decline_unknown_terms"
+            elif (settings.reviewer_skip_schema_answers and numbers_from_schema(answer, question, schema_text)
+                    and skip_blocker(question, schema_text) is None):
+                reason = "schema_numbers_match"
+            if reason:
+                log.info(
+                    f"[REVIEWER] Skipped — {reason}",
+                    extra={"fields": {"event": "review_skipped", "reason": reason}},
+                )
+                record("review_skipped", {"reason": reason, "revisions_used": 0})
+                return answer, revisions
+
+        if gateway_client.calls_left() == 0:
+            log.warning("[REVIEWER] Skipped — call budget spent, returning draft marked unverified")
+            record("review_skipped", {"reason": "budget", "revisions_used": 0})
+            return f"{answer}{UNVERIFIED_NOTE}", revisions
+
         max_revisions = settings.reviewer_max_revisions
         verdict = await self._check_answer(review_fn, answer, tool_log, question, record)
         if verdict.unverified:
@@ -881,7 +924,15 @@ class Generator:
             }},
         )
 
+        if not verdict.passed and gateway_client.earn_more_calls("review_failed"):
+            record("budget_raised", {"reason": "review_failed", "calls_left": gateway_client.calls_left()})
+
         while not verdict.passed and revisions < max_revisions:
+            left = gateway_client.calls_left()
+            if left is not None and left < 2:
+                log.warning(f"[REVIEWER] Not revising — only {left} call(s) left, keeping draft marked unverified")
+                record("review_skipped", {"reason": "budget", "calls_left": left, "revisions_used": revisions})
+                return f"{answer}{UNVERIFIED_NOTE}", revisions
             revisions += 1
             messages.append({"role": "user", "content": (
                 f"A reviewer checked your answer and found a problem: {verdict.feedback}\n\n"
@@ -933,6 +984,13 @@ class Generator:
 
         if not verdict.passed:
             log.warning(f"[REVIEWER] Answer still not verified after {max_revisions} revisions")
+            answer = f"{answer}{UNVERIFIED_NOTE}"
+        elif settings.reviewer_flag_unverifiable and getattr(verdict, "inconclusive", False):
+            log.info(
+                "[REVIEWER] Verdict was unverifiable — shipping the answer with the unverified note",
+                extra={"fields": {"event": "review_unverifiable"}},
+            )
+            record("review_unverifiable", {"revisions_used": revisions})
             answer = f"{answer}{UNVERIFIED_NOTE}"
 
         return answer, revisions

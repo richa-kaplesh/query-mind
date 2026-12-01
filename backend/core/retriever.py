@@ -3,6 +3,7 @@ import faiss
 import numpy as np
 from typing import List
 from core.indexer import Indexer
+from core.text_tokens import tokenize
 
 class HybridRetriever:
 
@@ -21,7 +22,7 @@ class HybridRetriever:
         dense_indices = dense_indices[0]
 
         #bm25 dearch
-        tokenized_query  = query.lower().split()
+        tokenized_query  = tokenize(query)
         sparse_scores = self.indexer.bm25.get_scores(tokenized_query)
 
 

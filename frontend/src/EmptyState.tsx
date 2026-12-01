@@ -109,7 +109,7 @@ export default function EmptyState({ busy, loadingFile, onRunSample, onUpload, s
       </div>
 
       <button type="button" className="es-upload-link" onClick={onUpload} disabled={busy}>
-        or upload your own CSV or PDF (up to 50 MB)
+        or upload your own CSV or PDF (up to 30 MB)
       </button>
 
       {suggestions && (

@@ -40,7 +40,7 @@ At query time: `Agent loop ⇄ PandasSandboxTool → CodeValidator → persisten
 `PDFExtractor → TextChunker → Embedder (Jina v3) → Indexer (FAISS + BM25)`
 At query time: `Agent loop ⇄ RAGTool (search_documents) → HybridRetriever → Reranker (Jina) → draft → RAGReviewer → answer`
 
-Both extractors return a discriminated union (`PDFExtractionResult` / `CSVExtractionResult`), so the API can branch on document type without forcing CSV data into a shape built for PDFs. All LLM calls go through a separate **LLM Gateway** service, not directly to a provider.
+Both extractors return a discriminated union (`PDFExtractionResult` / `CSVExtractionResult`), so the API can branch on document type without forcing CSV data into a shape built for PDFs. All LLM calls go through a separate service, [LLM Gateway](https://github.com/richa-kaplesh/LLM-Gateway), not directly to a provider (see [LLM Gateway](#llm-gateway) below).
 
 ### Agent loop
 
@@ -109,7 +109,13 @@ The model writes pandas code against a pre-loaded DataFrame `df` and assigns its
 
 ### LLM Gateway
 
-LLM calls go through `gateway_client` to a separate routing service: `POST {gateway_url}/query` with an `X-API-Key` header. The gateway provides sticky per-conversation provider routing, rate limiting, retry and fallback across providers (Groq `gpt-oss-20b`, with OpenRouter models as fallback), and a semantic response cache that is skipped for tool-related requests. Every call carries a unique `X-Request-ID` (`<request id>-c<n>`), and traces record the model and deployment that served each call. The gateway lives in its own repository.
+Every LLM call goes through [LLM Gateway](https://github.com/richa-kaplesh/LLM-Gateway), a separate service that pools free-tier API keys into one endpoint (live API: https://llm-gateway-qewa.onrender.com/docs). QueryMind is its real client.
+
+- **The call:** `core/gateway_client.py` sends `POST {gateway_url}/query` with an `X-API-Key` header and a unique `X-Request-ID` per call (`<request id>-c<n>`). The body carries the conversation ID, the messages, the tool definitions and `is_tool_related`.
+- **Which models answer:** QueryMind sends no `tier`, so the gateway uses its default `smart` tier: three Groq keys of `openai/gpt-oss-20b` and one OpenRouter key of `nvidia/nemotron-3-ultra-550b-a55b:free`. The gateway tracks each key's per-minute and daily quota and sends each call to a key with room. When a key refuses, it fails over to another key at once instead of retrying in place.
+- **Tool loops stay on one model:** once a conversation has tool history, the gateway keeps it on the same model (any key of that model). It never switches models in the middle of a tool loop.
+- **No caching:** the gateway's semantic cache only runs for requests that set a `cache_scope`. QueryMind sets none, so every answer comes from a model.
+- **Traces:** each call's trace records the `model_used` and `deployment_id` that served it, and the request ID finds the same call in the gateway's logs.
 
 ### Observability
 
@@ -123,7 +129,7 @@ LLM calls go through `gateway_client` to a separate routing service: `POST {gate
 **Problems the logs surfaced:**
 - A production `AttributeError` for `_review_and_revise`: after a manual merge the method had ended up outside the `Generator` class because of its indentation.
 - CSV uploads failing on Render with `C error: out of memory` for a 31 MB file: the worker's fixed 500 MB address-space cap was applied after it had inherited the main app's address space. The cap is now the inherited size plus 600 MB.
-- A 53-second gateway call: the provider SDK's own retry waited 51 seconds on a rate limit, so the gateway's fallback never ran.
+- A 53-second gateway call: the provider SDK's own retry waited 51 seconds on a rate limit, so the gateway's fallback never ran. The gateway's adapter for Groq and OpenRouter now turns SDK retries off.
 - A load-test run with 3 unexplained errors: Render logs showed a redeploy mid-run (a push to `main`), which logged out every in-memory session.
 
 ### CI/CD
@@ -258,7 +264,7 @@ From the latest behavior-eval run, 9 of 50 still fail:
 ## Tech stack
 
 - **Backend:** FastAPI, Docker (multi-stage), deployed on Render
-- **LLM:** `openai/gpt-oss-20b` via a separate LLM Gateway (Groq, with OpenRouter fallback)
+- **LLM:** `openai/gpt-oss-20b` through [LLM Gateway](https://github.com/richa-kaplesh/LLM-Gateway) (three Groq keys, with an OpenRouter model in the same tier when Groq has no room)
 - **Embeddings / reranking:** Jina (`jina-embeddings-v3`, `jina-reranker-v2-base-multilingual`)
 - **Retrieval:** FAISS (dense), BM25 (sparse)
 - **PDF extraction:** PyMuPDF, Tesseract OCR fallback

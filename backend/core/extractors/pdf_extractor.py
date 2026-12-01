@@ -11,7 +11,13 @@ from core.exceptions import PDFPasswordProtectedError, PDFCorruptError
 from core.ocr.base_ocr import BaseOCREngine
 from core.ocr.factory import get_ocr_engine
 from config import settings
-import os 
+import logging
+import os
+import unicodedata
+
+log = logging.getLogger("pdf_extractor")
+
+HEADING_MAX_WORDS = 12
 
 def _fitz():
     """Import PyMuPDF on first use: it costs ~30 MB of RAM and CSV-only sessions never need it."""
@@ -111,7 +117,7 @@ class PDFExtractor(BaseExtractor):
         page_text = ""
         for _y0, el_type, content in ordered:
             if el_type == "table":
-                page_text += self._render_table(content)
+                page_text += self._render_table(content, warnings)
             else:
                 block_text, new_heading = self._classify_text_block(content, body_size, current_heading)
                 if new_heading:
@@ -138,7 +144,7 @@ class PDFExtractor(BaseExtractor):
             warnings=warnings,
             ocr_used=ocr_used,
         )
-        return ExtractedPage(text=page_text.strip(), metadata=metadata), current_heading
+        return ExtractedPage(text=unicodedata.normalize("NFKC", page_text).strip(), metadata=metadata), current_heading
 
     def _ocr_fallback(self, page, page_index: int) -> tuple[str, str | None]:
         """Rasterize the page and run it through the injected OCR engine.
@@ -170,29 +176,55 @@ class PDFExtractor(BaseExtractor):
         elements.sort(key=lambda x: x[0])
         return elements
 
-    def _render_table(self, table) -> str:
+    def _render_table(self, table, warnings: list[str]) -> str:
         try:
-            df = table.to_pandas()
-            return "\n" + df.to_markdown(index=False) + "\n\n"
+            names = [self._table_cell(name) for name in table.header.names]
+            rows = table.extract()
+            if not table.header.external:
+                rows = rows[1:]
         except Exception as exc:
-            return f"\n[Table extraction error: {exc}]\n\n"
+            log.warning("table extraction failed", exc_info=True)
+            warnings.append(f"A table could not be extracted ({type(exc).__name__}).")
+            return ""
+        lines = ["| " + " | ".join(names) + " |", "|" + " --- |" * len(names)]
+        for row in rows:
+            lines.append("| " + " | ".join(self._table_cell(cell) for cell in row) + " |")
+        return "\n" + "\n".join(lines) + "\n\n"
+
+    @staticmethod
+    def _table_cell(value) -> str:
+        if value is None:
+            return ""
+        return " ".join(str(value).split()).replace("|", "\\|")
 
     def _classify_text_block(self, block: dict, body_size: float, current_heading: str | None) -> tuple[str, str | None]:
         body_text = ""
         heading: str | None = current_heading
+        previous_was_heading = False
         for line in block["lines"]:
+            spans = [(round(s["size"], 1), s["text"].strip()) for s in line["spans"] if s["text"].strip()]
+            if not spans:
+                continue
             line_text = ""
-            for span in line["spans"]:
-                text = span["text"].strip()
-                if not text:
-                    continue
-                span_size = round(span["size"], 1)
-                if span_size > body_size + 0.5:
-                    heading = text
-                elif span_size < body_size - 0.5:
+            for span_size, text in spans:
+                if span_size < body_size - 0.5:
                     line_text += f"[Footnote/Caption]: {text} "
                 else:
                     line_text += text + " "
-            if line_text.strip():
-                body_text += f"[[HEADING:{heading}]]{line_text}\n"
+            if self._is_heading_line(spans, body_size):
+                joined = " ".join(text for _, text in spans)
+                heading = f"{heading} {joined}" if previous_was_heading else joined
+                previous_was_heading = True
+            else:
+                previous_was_heading = False
+            body_text += f"[[HEADING:{heading}]]{line_text}\n"
         return body_text, heading
+
+    @staticmethod
+    def _is_heading_line(spans: list[tuple[float, str]], body_size: float) -> bool:
+        text = " ".join(t for _, t in spans)
+        return (
+            all(size > body_size + 0.5 for size, _ in spans)
+            and not text[0].isdigit()
+            and len(text.split()) <= HEADING_MAX_WORDS
+        )

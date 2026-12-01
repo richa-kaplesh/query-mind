@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { TracesPanel, type Trace } from "../../Dashboard";
 import { apiFetch } from "../../session";
-import { API_BASE, getJson } from "../api";
 import { ErrorState, Skeleton } from "../StateViews";
 
 const PDF_QUESTION = "What is this document about, in one sentence?";
@@ -87,22 +86,22 @@ export default function TracesTab() {
   const received = useRef(false);
 
   const refetch = useCallback(async () => {
-    const list = await getJson<Trace[]>("/dashboard/traces");
+    const res = await apiFetch("/dashboard/traces");
+    if (!res.ok) throw new Error(`Request failed (${res.status})`);
+    const list = (await res.json()) as Trace[];
     setTraces(list);
     if (list[0]) setSelectedId(list[0].id);
   }, []);
 
   useEffect(() => {
     setError(null);
-    const es = new EventSource(`${API_BASE}/dashboard/stream`);
+    const controller = new AbortController();
     const timer = window.setTimeout(() => {
       if (!received.current) setError("Could not reach the trace stream.");
     }, 8000);
-    es.onopen = () => setConnected(true);
-    es.onerror = () => setConnected(false);
-    es.onmessage = e => {
+    const handle = (data: string) => {
       try {
-        const msg = JSON.parse(e.data) as { event: string; traces?: Trace[] };
+        const msg = JSON.parse(data) as { event: string; traces?: Trace[] };
         if (msg.event === "init" || msg.event === "update") {
           const list = msg.traces ?? [];
           received.current = true;
@@ -114,7 +113,40 @@ export default function TracesTab() {
         setConnected(false);
       }
     };
-    return () => { window.clearTimeout(timer); es.close(); };
+    (async () => {
+      try {
+        const res = await apiFetch("/dashboard/stream", { signal: controller.signal });
+        const reader = res.ok ? res.body?.getReader() : undefined;
+        if (!reader) {
+          setConnected(false);
+          return;
+        }
+        setConnected(true);
+        const decoder = new TextDecoder();
+        let buffer = "";
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let cut = buffer.indexOf("\n\n");
+          while (cut !== -1) {
+            const block = buffer.slice(0, cut);
+            buffer = buffer.slice(cut + 2);
+            const data = block
+              .split("\n")
+              .filter(line => line.startsWith("data:"))
+              .map(line => line.slice(5).trim())
+              .join("\n");
+            if (data) handle(data);
+            cut = buffer.indexOf("\n\n");
+          }
+        }
+        setConnected(false);
+      } catch {
+        if (!controller.signal.aborted) setConnected(false);
+      }
+    })();
+    return () => { window.clearTimeout(timer); controller.abort(); };
   }, [attempt]);
 
   if (error && traces === null) {

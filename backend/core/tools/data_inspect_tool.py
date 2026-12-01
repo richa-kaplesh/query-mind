@@ -3,7 +3,7 @@ import threading
 from collections import OrderedDict
 import pandas as pd
 
-from core.utils.data_cleaning import strip_stray_quotes
+from core.utils.csv_loader import load_csv
 
 MAX_CACHED_INSPECT = int(os.environ.get("MAX_CACHED_INSPECT", "2"))
 
@@ -21,7 +21,7 @@ def _load(file_path: str) -> pd.DataFrame:
         if cached and cached[0] == mtime:
             _CACHE.move_to_end(file_path)
             return cached[1]
-    df = strip_stray_quotes(pd.read_csv(file_path, low_memory=False))
+    df = load_csv(file_path)
     with _CACHE_LOCK:
         _CACHE[file_path] = (mtime, df)
         _CACHE.move_to_end(file_path)

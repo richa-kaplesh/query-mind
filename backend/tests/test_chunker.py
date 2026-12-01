@@ -74,3 +74,21 @@ def test_page_without_heading_gives_heading_none(tmp_path):
     pages = PDFExtractor().extract(str(pdf_path)).pages
     chunks = TextChunker().chunk_pages(pages)
     assert chunks[0]["metadata"]["heading"] is None
+
+def test_heading_that_continues_the_previous_one_does_not_split_the_section():
+    from core.chunker import TextChunker
+    text = (
+        "[[HEADING:Your Gateway To]]Your Gateway To\n"
+        "[[HEADING:Your Gateway To Global Opportunities]]Global Opportunities\n"
+        "[[HEADING:Your Gateway To Global Opportunities]]Body line.\n"
+    )
+    chunks = TextChunker().chunk_text(text)
+    assert len(chunks) == 1
+    assert chunks[0]["metadata"]["heading"] == "Your Gateway To Global Opportunities"
+    assert chunks[0]["text"] == "Your Gateway To\nGlobal Opportunities\nBody line."
+
+
+def test_a_different_heading_still_splits():
+    from core.chunker import TextChunker
+    text = "[[HEADING:A]]one\n[[HEADING:B]]two\n"
+    assert len(TextChunker().chunk_text(text)) == 2

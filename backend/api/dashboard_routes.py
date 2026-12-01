@@ -2,8 +2,11 @@ import asyncio
 import json
 import logging
 import os
-from fastapi import APIRouter, Request, HTTPException
+import secrets
+from fastapi import APIRouter, Depends, Header, Request, HTTPException
 from fastapi.responses import StreamingResponse
+from api.session import MAX_SESSION_ID_LENGTH
+from config import settings
 
 router = APIRouter(prefix='/dashboard')
 
@@ -111,26 +114,37 @@ async def get_evals():
         logging.getLogger("dashboard_routes").error(f"Failed to read eval history: {e}")
         raise HTTPException(status_code=500, detail="Could not read eval history")
 
+def trace_scope(
+    x_session_id: str | None = Header(default=None),
+    x_admin_key: str | None = Header(default=None),
+) -> str | None:
+    admin_key = settings.dashboard_admin_key
+    if admin_key and x_admin_key and secrets.compare_digest(x_admin_key, admin_key):
+        return None
+    if not x_session_id or not x_session_id.strip() or len(x_session_id) > MAX_SESSION_ID_LENGTH:
+        raise HTTPException(status_code=401, detail="Missing or invalid session")
+    return x_session_id.strip()
+
 @router.get('/traces')
-async def get_traces(request: Request):
+async def get_traces(request: Request, scope: str | None = Depends(trace_scope)):
     store = request.app.state.trace_store
-    return store.get_all()
+    return store.get_all(scope)
 
 @router.get('/traces/{trace_id}')
-async def get_trace(request: Request, trace_id: str):
+async def get_trace(request: Request, trace_id: str, scope: str | None = Depends(trace_scope)):
     store = request.app.state.trace_store
-    trace = store.get(trace_id)
+    trace = store.get(trace_id, scope)
     if not trace:
         raise HTTPException(status_code=404, detail="Trace not found")
     return trace
 
 @router.get('/stream')
-async def stream_traces(request: Request):
+async def stream_traces(request: Request, scope: str | None = Depends(trace_scope)):
     store = request.app.state.trace_store
 
     async def event_generator():
         last_version = store.get_version()
-        init_payload = {'event': 'init', 'traces': store.get_all()}
+        init_payload = {'event': 'init', 'traces': store.get_all(scope)}
         yield f'data: {json.dumps(init_payload)}\n\n'
 
         last_ping_time = asyncio.get_running_loop().time()
@@ -141,7 +155,7 @@ async def stream_traces(request: Request):
 
             current_version = store.get_version()
             if current_version != last_version:
-                update_payload = {'event': 'update', 'traces': store.get_all()}
+                update_payload = {'event': 'update', 'traces': store.get_all(scope)}
                 yield f'data: {json.dumps(update_payload)}\n\n'
                 last_version = current_version
             

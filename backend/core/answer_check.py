@@ -40,6 +40,30 @@ def is_trivially_verified(answer: str, tool_log: list[tuple[str, str, str]], que
     return True
 
 
+def numbers_from_schema(answer: str, question: str, schema_text: str) -> bool:
+    answer_numbers = extract_numbers(answer)
+    if not answer_numbers:
+        return False
+    allowed = extract_numbers(schema_text) | extract_numbers(question)
+    return all(_matches_any(n, allowed) for n in answer_numbers)
+
+
+DECLINE_MAX_CHARS = 1500
+DECLINE_PHRASES = (
+    "can only answer questions", "does not contain", "doesn't contain", "does not include",
+    "doesn't include", "no such column", "no column", "not available in", "not in the dataset",
+    "not in the data", "isn't in the data", "can't answer", "cannot answer", "unable to answer",
+    "can't calculate", "cannot calculate", "not possible to answer",
+)
+
+
+def is_decline(answer: str) -> bool:
+    if len(answer) > DECLINE_MAX_CHARS:
+        return False
+    text = answer.casefold().replace("’", "'")
+    return any(phrase in text for phrase in DECLINE_PHRASES)
+
+
 WORD_PATTERN = re.compile(r"[a-z0-9]+")
 NON_ANSWER_MAX_WORDS = 3
 

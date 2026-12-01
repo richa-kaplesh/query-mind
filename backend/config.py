@@ -46,14 +46,19 @@ class Settings(BaseSettings):
     reviewer_max_revisions: int = 1
     reviewer_max_iterations: int = 2
     reviewer_skip_rules_enabled: bool = True
+    reviewer_skip_schema_answers: bool = True
+    reviewer_skip_declines: bool = True
+    reviewer_flag_unverifiable: bool = True
     gateway_url: str = Field(default="https://llm-gateway-qewa.onrender.com",
                              validation_alias=AliasChoices("gateway_url", "llm_gateway_url"))
     gateway_api_key: str = Field(default="",
                                  validation_alias=AliasChoices("gateway_api_key", "llm_gateway_key"))
     # Hard cap on gateway requests for ONE user question (agent loop + reviewer + revisions).
     # Worst case without a cap is 14; this stops a rate-limited run from piling on.
-    gateway_max_calls_per_request: int = 14
+    gateway_max_calls_per_request: int = 8
+    gateway_base_calls_per_request: int = 5
     gateway_max_concurrent_calls: int = 4
+    dashboard_admin_key: str = ""
 
     
     class Config:

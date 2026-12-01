@@ -10,7 +10,7 @@ class TraceStore:
         self._version = 0
         self._lock = threading.Lock()
 
-    def start_trace(self, filename: str, query: str) -> str:
+    def start_trace(self, filename: str, query: str, session_id: str | None = None) -> str:
         trace_id = uuid.uuid4().hex[:10]
         now_ts = time.time()
         
@@ -25,7 +25,8 @@ class TraceStore:
                 "tool_used": None,
                 "final_answer": None,
                 "steps": [],
-                "_start": now_ts
+                "_start": now_ts,
+                "_session": session_id
             }
             self._traces[trace_id] = trace
             self._order.append(trace_id)
@@ -73,15 +74,23 @@ class TraceStore:
             
             self._version += 1
 
-    def get_all(self) -> list:
+    def get_all(self, session_id: str | None = None) -> list:
         with self._lock:
-            return [self._public(self._traces[trace_id]) for trace_id in reversed(self._order)]
+            return [
+                self._public(self._traces[trace_id])
+                for trace_id in reversed(self._order)
+                if self._visible(self._traces[trace_id], session_id)
+            ]
 
-    def get(self, trace_id: str) -> dict | None:
+    def get(self, trace_id: str, session_id: str | None = None) -> dict | None:
         with self._lock:
-            if trace_id in self._traces:
-                return self._public(self._traces[trace_id])
+            trace = self._traces.get(trace_id)
+            if trace and self._visible(trace, session_id):
+                return self._public(trace)
             return None
+
+    def _visible(self, trace: dict, session_id: str | None) -> bool:
+        return session_id is None or trace.get("_session") == session_id
 
     def get_version(self) -> int:
         with self._lock:

@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -18,6 +19,8 @@ import uuid
 from core.logging_setup import setup_logging, request_id_var, session_id_var, SID_PREFIX_LEN
 from core.sessions import SessionStore
 from core import gateway_client
+from config import settings
+from api.upload_limits import reject_oversized_upload
 
 setup_logging()
 log = logging.getLogger("main")
@@ -37,6 +40,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="QueryMind - CSV Engine", lifespan=lifespan)
+app.middleware("http")(reject_oversized_upload)
 
 # CORS setup for frontend connectivity
 # NOTE: allow_credentials=True is incompatible with allow_origins=["*"] per the CORS spec.
@@ -74,6 +78,7 @@ log.info("Loading components...")
 
 # ── Shared stateless components ───────────────────────────────────────────────
 app.state.sessions = SessionStore()
+app.state.ingest_slots = asyncio.Semaphore(settings.max_concurrent_ingests)
 # CSV path: tool-calling generator
 generator = Generator(tools=[])
 app.state.generator = generator

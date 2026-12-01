@@ -17,7 +17,10 @@ def strip_stray_quotes(df: pd.DataFrame) -> pd.DataFrame:
     boundary), so this logic must be applied in both places consistently.
     """
     for col in df.select_dtypes(include="object").columns:
-        df[col] = df[col].str.strip("'\"")
+        is_text = df[col].map(lambda value: isinstance(value, str))
+        if not is_text.any():
+            continue
+        df[col] = df[col].where(~is_text, df.loc[is_text, col].str.strip("'\""))
         converted = pd.to_numeric(df[col], errors="coerce")
         if converted.notna().all():
             df[col] = converted

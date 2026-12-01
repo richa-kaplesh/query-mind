@@ -32,6 +32,7 @@ const API_BASE = import.meta.env.VITE_API_BASE || "http://127.0.0.1:8000";
 
 // Poll interval while a doc is still "processing" (ms)
 const STATUS_POLL_MS = 1500;
+const MAX_UPLOAD_MB = 30;
 
 // ─── SVG Icons ────────────────────────────────────────────────────────────────
 
@@ -420,6 +421,10 @@ export default function App() {
     const ext = file.name.split(".").pop()?.toLowerCase();
     if (ext !== "csv" && ext !== "pdf") {
       setError("Please upload a .csv or .pdf file.");
+      return;
+    }
+    if (file.size > MAX_UPLOAD_MB * 1024 * 1024) {
+      setError(`This file is larger than ${MAX_UPLOAD_MB} MB. Please upload a smaller file.`);
       return;
     }
 
