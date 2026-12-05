@@ -29,6 +29,8 @@ The gain came from cheap deterministic checks and targeted prompt rules, not a b
 - **Knows when not to answer:** unanswerable questions, off-topic questions, false premises and prompt injection are handled by explicit rules and measured as separate eval categories.
 - **Multi-user:** every browser gets its own session with its own file, schema and index, so users never see each other's data.
 - **Honest about uncertainty:** if nobody could check an answer, the user is told so.
+- **Guardrails:** instruction-like text inside an uploaded PDF ("ignore previous instructions", "reply only with…", chat markup) is flagged at ingestion, and the passage reaches the model with a warning; injection attempts in questions are recorded in the trace. Optional PII masking (email, phone, PAN, Aadhaar, card numbers) of PDF answers.
+- **MCP server:** [`mcp_server/`](mcp_server/README.md) exposes QueryMind as tools (`upload_document`, `ask_question`, `document_status`, `reset_session`) to Claude Desktop, Claude Code, Cursor or any MCP client.
 
 ## Architecture
 
@@ -125,6 +127,7 @@ Every LLM call goes through [LLM Gateway](https://github.com/richa-kaplesh/LLM-G
 - **Traces:** every request produces a trace of its steps (LLM calls with model and tokens, tool calls, verdicts, final answer, timings). Last 200 kept in memory.
 - **Token tracking** by purpose (agent, review, revision, forced answer) in `backend/logs/token_log.json`.
 - **Dashboard:** the frontend `/logs` page shows live traces (SSE), eval run history, and token usage.
+- **Langfuse export (optional):** with `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` set, every finished trace is also sent to Langfuse through its public ingestion API: LLM calls become generations (model, tokens, latency), tool calls become spans, guardrail hits and errors become events. Sending runs on a background thread, so a slow or down Langfuse cannot slow a request. PII is masked and long text is cut before sending, the session ID is hashed, and `LANGFUSE_CAPTURE_CONTENT=false` sends only timings, models and token counts.
 
 **Problems the logs surfaced:**
 - A production `AttributeError` for `_review_and_revise`: after a manual merge the method had ended up outside the `Generator` class because of its indentation.
@@ -248,7 +251,7 @@ From the latest behavior-eval run, 9 of 50 still fail:
 - **Streaming is cosmetic.** The full generate → review → revise cycle finishes first, then the answer is emitted word by word, so time to first token is the whole cycle.
 - **Wide CSVs:** only the first 20 columns get full detail in the schema prompt; the rest are listed by name.
 - **Retrieval score blend is not principled.** Dense scores come from only the top-k FAISS hits before min-max normalisation, sparse scores from the full corpus.
-- **Leftover code:** the legacy `generate_with_tools()` / `generate_rag()` paths, `api/query_handler.py`, and the web-search tool are not wired into live routes.
+- **Leftover code:** the legacy `generate_with_tools()` / `generate_rag()` paths and the web-search tool are not wired into live routes.
 
 ## Future scope
 
@@ -271,7 +274,8 @@ From the latest behavior-eval run, 9 of 50 still fail:
 - **CSV execution:** pandas, AST-allowlist validator, runtime proxies, `multiprocessing` worker with `resource` limits
 - **Frontend:** React, TypeScript, Vite, React Router, deployed on Vercel
 - **Eval:** custom harness with per-category deterministic scoring, Wilson confidence intervals, per-question traces and offline rescoring
-- **Observability:** JSON logging with `contextvars` request IDs, Grafana Cloud (Loki)
+- **Observability:** JSON logging with `contextvars` request IDs, Grafana Cloud (Loki), Langfuse (optional trace export)
+- **Integrations:** MCP server (`mcp` Python SDK 2.x, stdio)
 - **CI:** GitHub Actions (pytest, frontend build)
 
 ## Running locally
@@ -286,6 +290,8 @@ pip install -r requirements.txt
 # LLM_GATEWAY_KEY=...   (or GATEWAY_API_KEY; must match one of the gateway's GATEWAY_API_KEYS)
 # GROQ_API_KEY=...      (optional; only for the legacy direct-Groq path and the eval judge)
 # LOKI_URL=... LOKI_USER=... LOKI_TOKEN=...   (optional; ship logs to Grafana Cloud)
+# LANGFUSE_PUBLIC_KEY=... LANGFUSE_SECRET_KEY=... LANGFUSE_HOST=...   (optional; export traces to Langfuse)
+# GUARDRAILS_REDACT_ANSWER_PII=true   (optional; mask PII in PDF answers)
 uvicorn main:app --reload
 ```
 Or with Docker: `docker build -t querymind backend && docker run -p 8000:8000 -e JINA_API_KEY=... -e LLM_GATEWAY_KEY=... querymind`

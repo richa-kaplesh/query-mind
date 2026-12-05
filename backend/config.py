@@ -23,10 +23,6 @@ class Settings(BaseSettings):
 
     # Retriever
     retriever_alpha: float = 0.5
-    retriever_top_k: int = 20
-
-    # Reranker
-    reranker_top_k: int = 5
 
     # Chunker
     chunk_size: int = 500
@@ -59,6 +55,13 @@ class Settings(BaseSettings):
     gateway_base_calls_per_request: int = 5
     gateway_max_concurrent_calls: int = 4
     dashboard_admin_key: str = ""
+
+    guardrails_redact_answer_pii: bool = False
+
+    langfuse_public_key: str = ""
+    langfuse_secret_key: str = ""
+    langfuse_host: str = "https://cloud.langfuse.com"
+    langfuse_capture_content: bool = True
 
     
     class Config:

@@ -21,6 +21,13 @@
       "autoPort": false
     },
     {
+      "name": "backend-live",
+      "runtimeExecutable": "cmd",
+      "runtimeArgs": ["/c", "cd /d D:\\query-mind\\backend&& .venv\\Scripts\\python.exe -m uvicorn main:app --port 8011"],
+      "port": 8011,
+      "autoPort": false
+    },
+    {
       "name": "frontend-verify",
       "runtimeExecutable": "cmd",
       "runtimeArgs": ["/c", "set VITE_API_BASE=http://127.0.0.1:8010&& npm --prefix D:\\query-mind\\frontend run dev -- --port 5180 --strictPort"],

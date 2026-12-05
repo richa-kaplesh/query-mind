@@ -7,6 +7,7 @@ from core.embedder import Embedder
 from core.indexer import Indexer
 from pathlib import Path
 from core.exceptions import DocumentExtractionError
+from core.guardrails import flag_chunks
 
 class IngestionPipeline:
 
@@ -42,6 +43,12 @@ class IngestionPipeline:
             if not chunks:
                 raise DocumentExtractionError(
                     "No text could be extracted from this document. It may be a low-quality scan."
+                )
+            flagged = flag_chunks(chunks)
+            if flagged:
+                self.log.warning(
+                    f"Guardrail: {flagged} chunk(s) contain instruction-like text",
+                    extra={"fields": {"event": "guardrail_document", "flagged_chunks": flagged}},
                 )
             self.log.info("Embedding...")
             chunks = self.embedder.embed_chunks(chunks)

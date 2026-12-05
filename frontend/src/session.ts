@@ -10,6 +10,10 @@ const SESSION_KEY = "qm_session_id";
 // Single in-flight promise so that concurrent callers never fire two POSTs.
 let _inflightSession: Promise<string> | null = null;
 
+export function currentSessionId(): string | null {
+  return sessionStorage.getItem(SESSION_KEY);
+}
+
 /** Return the stored session id, or POST /session to create one. */
 export async function getSessionId(): Promise<string> {
   const stored = sessionStorage.getItem(SESSION_KEY);

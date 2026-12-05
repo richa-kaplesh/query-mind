@@ -6,6 +6,7 @@ import logging
 import time
 from core.generator import Generator
 from core.tracer import TraceStore
+from core.langfuse_exporter import LangfuseExporter
 from core.embedder import Embedder
 from core.indexer import Indexer
 from core.retriever import HybridRetriever
@@ -33,6 +34,8 @@ async def lifespan(app: FastAPI):
     yield
     # ── Shutdown ──
     await gateway_client.aclose()
+    if langfuse_exporter:
+        await asyncio.to_thread(langfuse_exporter.close)
     log.info("Shutting down persistent pandas worker...")
     if worker_manager.is_alive():
         worker_manager.task_queue.put(("shutdown", None))
@@ -97,7 +100,8 @@ app.state.reranker  = reranker
 app.state.token_tracker = TokenTracker()
 
 # Global trace store for the debug dashboard
-trace_store = TraceStore()
+langfuse_exporter = LangfuseExporter.from_settings()
+trace_store = TraceStore(exporter=langfuse_exporter)
 app.state.trace_store = trace_store
 
 

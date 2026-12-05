@@ -10,6 +10,7 @@ from core.answer_check import (
 )
 from core.reviewer import ReviewResult
 from core.citations import finalize_citations
+from core.guardrails import redact_pii
 from config import settings
 import json
 import asyncio
@@ -563,7 +564,7 @@ class Generator:
                     seen_calls[key] = tool_result
                     tool_log.append((tool_name, tool_input, tool_result))
                     record(f"{label}tool_input", {"tool_name": tool_name, "input": tool_input})
-                    record(f"{label}tool_output", {"tool_name": tool_name, "result": tool_result})
+                    record(f"{label}tool_output", {"tool_name": tool_name, "result": tool_result, "duration_ms": round(tool_ms)})
                     if tool_result.startswith(TOOL_ERROR_PREFIXES) and gateway_client.earn_more_calls("tool_error"):
                         record(f"{label}budget_raised", {"reason": "tool_error", "calls_left": gateway_client.calls_left()})
                     log.info(
@@ -809,6 +810,12 @@ class Generator:
 
         rag_tool = self._get_tool_by_name("search_documents")
         answer, sources = finalize_citations(answer, getattr(rag_tool, "registry", None))
+        if settings.guardrails_redact_answer_pii:
+            redacted = redact_pii(answer)
+            if redacted != answer:
+                record("guardrail_output", {"pii_redacted": True})
+                answer = redacted
+                sources = [{**s, "snippet": redact_pii(s.get("snippet") or "")} for s in sources]
         record("citations", {"answer": answer, "sources": sources})
 
         for tool_name in tools_used:

@@ -1,10 +1,12 @@
+import copy
 import threading
 import uuid
 import time
 from datetime import datetime, timezone
 
 class TraceStore:
-    def __init__(self):
+    def __init__(self, exporter=None):
+        self._exporter = exporter
         self._traces = {}
         self._order = []
         self._version = 0
@@ -73,6 +75,9 @@ class TraceStore:
             trace["total_ms"] = total_ms
             
             self._version += 1
+            snapshot = copy.deepcopy(trace) if self._exporter else None
+        if snapshot is not None:
+            self._exporter.submit(snapshot)
 
     def get_all(self, session_id: str | None = None) -> list:
         with self._lock:

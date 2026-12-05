@@ -1119,6 +1119,11 @@ button:disabled { cursor: not-allowed; }
   color: var(--success);
 }
 
+.composer-doc-status.failed {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
 .composer-doc-remove {
   background: transparent;
   border: none;

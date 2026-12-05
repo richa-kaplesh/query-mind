@@ -54,7 +54,9 @@ COPY . /app
 # Create the uploads directory at build time.
 # At runtime, mount a host volume here for persistence across restarts:
 #   docker run -v /host/uploads:/app/uploads ...
-RUN mkdir -p /app/uploads
+RUN useradd --create-home --uid 1000 appuser \
+    && mkdir -p /app/uploads \
+    && chown -R appuser:appuser /app
 
 # ── Runtime configuration ─────────────────────────────────────────────────────
 
@@ -63,15 +65,13 @@ ENV PORT=8000
 
 # All secrets are injected at runtime via environment variables or
 # a Docker secrets / compose env_file — never baked into the image:
-#   GROQ_API_KEY   — Groq LLM inference
-#   JINA_API_KEY   — Jina embeddings + reranking
-ENV GROQ_API_KEY=""
-ENV JINA_API_KEY=""
 ENV OMP_THREAD_LIMIT=1
 # fewer glibc malloc arenas -> noticeably less RSS fragmentation in a threaded server
 ENV MALLOC_ARENA_MAX=2
 
 EXPOSE ${PORT}
+
+USER appuser
 
 # ── Entrypoint ────────────────────────────────────────────────────────────────
 

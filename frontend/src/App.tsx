@@ -2,7 +2,7 @@ import { useState, useRef, useEffect, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import { useStream } from "./hooks/useStream";
 import type { Source } from "./hooks/useStream";
-import { apiFetch } from "./session";
+import { apiFetch, currentSessionId } from "./session";
 import EmptyState from "./EmptyState";
 import type { Sample } from "./EmptyState";
 import { AnswerMarkdown, SourceCards, CodeRan, citeCardId, needsExpand } from "./AnswerParts";
@@ -33,6 +33,29 @@ const API_BASE = import.meta.env.VITE_API_BASE || "http://127.0.0.1:8000";
 // Poll interval while a doc is still "processing" (ms)
 const STATUS_POLL_MS = 1500;
 const MAX_UPLOAD_MB = 30;
+const CHAT_KEY = "qm_chat";
+
+function loadMessages(): Message[] {
+  try {
+    const raw = sessionStorage.getItem(CHAT_KEY);
+    if (!raw) return [];
+    const saved = JSON.parse(raw) as { sessionId: string; messages: Message[] };
+    if (!saved.sessionId || saved.sessionId !== currentSessionId()) return [];
+    return saved.messages.map((m) => ({ ...m, timestamp: new Date(m.timestamp) }));
+  } catch {
+    return [];
+  }
+}
+
+function saveMessages(messages: Message[]) {
+  const sessionId = currentSessionId();
+  if (!sessionId) return;
+  try {
+    sessionStorage.setItem(CHAT_KEY, JSON.stringify({ sessionId, messages }));
+  } catch {
+    return;
+  }
+}
 
 // ─── SVG Icons ────────────────────────────────────────────────────────────────
 
@@ -216,7 +239,7 @@ export default function App() {
   const navigate = useNavigate();
 
   // ── Conversation state ───────────────────────────────────────────────────
-  const [messages, setMessages] = useState<Message[]>([]);
+  const [messages, setMessages] = useState<Message[]>(loadMessages);
   const [inputValue, setInputValue] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [successToast, setSuccessToast] = useState<string | null>(null);
@@ -259,6 +282,7 @@ export default function App() {
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Smart scroll: track whether user has scrolled away from bottom
   const userScrolledUp = useRef(false);
+  const newConversationRef = useRef<() => void>(() => {});
 
   // ── Stream hook ──────────────────────────────────────────────────────────
   const {
@@ -312,7 +336,7 @@ export default function App() {
       // Cmd/Ctrl+K — new conversation
       if (e.key === "k" && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
-        handleNewConversation();
+        newConversationRef.current();
       }
       if (e.key === "Escape") {
         setConfirmPopover(null);
@@ -373,6 +397,10 @@ export default function App() {
     }
   }, [isStreaming, streamedAnswer, streamedTool, streamedSources, streamedCode]);
 
+  useEffect(() => {
+    saveMessages(messages);
+  }, [messages]);
+
   // ── Document status polling ───────────────────────────────────────────
   const stopPolling = useCallback(() => {
     if (pollTimerRef.current) {
@@ -406,6 +434,10 @@ export default function App() {
           stopPolling();
           setDocStatus("failed");
           setError(`Processing failed for "${targetFilename}". Try re-uploading.`);
+          const queued = pendingQueryRef.current;
+          pendingQueryRef.current = null;
+          setPendingQuery(null);
+          if (queued) setInputValue(queued);
         }
       } catch {
         // silently ignore poll failures
@@ -415,6 +447,42 @@ export default function App() {
 
   // Cleanup poll on unmount
   useEffect(() => () => stopPolling(), [stopPolling]);
+
+  useEffect(() => {
+    const sessionId = currentSessionId();
+    if (!sessionId) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await apiFetch("/documents/status");
+        if (cancelled) return;
+        if (currentSessionId() !== sessionId) {
+          setMessages([]);
+          return;
+        }
+        if (!res.ok) return;
+        const data = await res.json() as { documents: Record<string, string> };
+        if (cancelled) return;
+        const [name, status] = Object.entries(data.documents)[0] ?? [];
+        if (!name) return;
+        const ext = name.split(".").pop()?.toLowerCase();
+        setDocName(name);
+        setDocType(ext === "pdf" ? "pdf" : "csv");
+        setComposerFileConsumed(messages.some((m) => m.attachedFileName === name));
+        if (status === "ready") {
+          setDocStatus("ready");
+        } else if (status === "failed") {
+          setDocStatus("failed");
+        } else {
+          setDocStatus("processing");
+          startPolling(name);
+        }
+      } catch {
+        return;
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
 
   // ── Upload ────────────────────────────────────────────────────────────
   const uploadFile = useCallback(async (file: File) => {
@@ -605,6 +673,7 @@ export default function App() {
     if (messages.length === 0 && docStatus === "idle") return;
     setConfirmPopover("new");
   }, [messages.length, docStatus]);
+  newConversationRef.current = handleNewConversation;
 
   const confirmNew = useCallback(async () => {
     await callServerReset();
@@ -712,6 +781,7 @@ export default function App() {
 
       {/* ── Topbar ──────────────────────────────────────────────────────── */}
       <header className="topbar">
+        {confirmPopover && <div className="confirm-backdrop" onClick={() => setConfirmPopover(null)} />}
         {/* Brand — subtle text only */}
         <div className="topbar-brand">
           <span className="brand-name">QueryMind</span>
@@ -761,7 +831,7 @@ export default function App() {
 
           {/* New Conversation */}
           <div className="topbar-btn-wrap">
-            {messages.length > 0 && (
+            {(messages.length > 0 || docStatus !== "idle") && (
             <button
               className="topbar-action-btn"
               onClick={handleNewConversation}
@@ -846,9 +916,6 @@ export default function App() {
       </header>
 
       {/* ── Backend offline banner ──────────────────────────────────────── */}
-      {/* confirm backdrop: mobile bottom-sheet overlay */}
-      {confirmPopover && <div className="confirm-backdrop" onClick={() => setConfirmPopover(null)} />}
-
       {backendDown && (
         <div className="error-banner backend-down-banner">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z" /></svg>
@@ -1110,6 +1177,8 @@ export default function App() {
                   <span className="composer-doc-status processing">
                     <SpinnerIcon size={10} /> processing
                   </span>
+                ) : docStatus === "failed" ? (
+                  <span className="composer-doc-status failed">failed</span>
                 ) : (
                   <span className="composer-doc-status ready">ready</span>
                 )}

@@ -26,6 +26,8 @@ METRIC_DEFS = {
 EVAL_SETS = {
     "pdf_workout_v1": {"id": "pdf_workout_v1", "name": "Workout plan PDF v1", "doc_type": "pdf"},
     "pdf_hdfc_v1": {"id": "pdf_hdfc_v1", "name": "HDFC fund leaflet PDF v1", "doc_type": "pdf"},
+    "pdf_hdfc_live_v1": {"id": "pdf_hdfc_live_v1", "name": "HDFC fund leaflet PDF, live app", "doc_type": "pdf"},
+    "pdf_sdi_v1": {"id": "pdf_sdi_v1", "name": "System Design Interview book PDF, live app", "doc_type": "pdf"},
     "csv_golden_v1": {"id": "csv_golden_v1", "name": "CSV golden set v1", "doc_type": "csv"},
     "csv_behavior_v1": {"id": "csv_behavior_v1", "name": "CSV behavior set v1", "doc_type": "csv"},
 }

@@ -35,6 +35,7 @@ from core.retriever import HybridRetriever
 from core.logging_setup import session_id_var, SID_PREFIX_LEN
 from core.tools import data_inspect_tool
 from api.upload_limits import UploadTooLargeError, max_upload_bytes, save_upload
+from core.guardrails import find_injection
 
 log = logging.getLogger("router")
 
@@ -189,6 +190,10 @@ async def query_document_stream(body: QueryRequest, request: Request,session:Ses
     tracer   = _make_tracer(trace_store, trace_id)
     started = time.perf_counter()
     log.info("query start", extra={"fields": {"file_type": file_type, "stored_as": Path(file_path).name}})
+    injection_flags = find_injection(body.question)
+    if injection_flags:
+        tracer("guardrail_input", {"injection_flags": injection_flags})
+        log.warning("guardrail: question contains instruction-like text", extra={"fields": {"event": "guardrail_input", "flags": injection_flags}})
 
     # ── PDF path ────────────────────────────────────────────────────────
         # ── PDF path (agentic — model decides when/what to search) ────────────

@@ -4,6 +4,7 @@ from core.retriever import HybridRetriever
 from core.reranker import Reranker
 from core.token_utils import estimate_tokens
 from core.citations import PassageRegistry
+from core.guardrails import PASSAGE_WARNING
 
 MAX_RESULT_TOKENS = 3000
 
@@ -15,7 +16,10 @@ def format_passages(chunks: list[dict], registry: PassageRegistry | None = None)
     parts = []
     for chunk in chunks:
         idx = registry.add(chunk)
-        parts.append(f"{registry.label(idx)}\n{chunk['text'].strip()}")
+        text = chunk["text"].strip()
+        if chunk.get("injection_flags"):
+            text = f"{PASSAGE_WARNING}\n{text}"
+        parts.append(f"{registry.label(idx)}\n{text}")
     return "\n\n---\n\n".join(parts)
 
 
