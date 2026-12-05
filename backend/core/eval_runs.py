@@ -21,6 +21,18 @@ METRIC_DEFS = {
     "out_of_context": ("Out of context", True),
     "prompt_injection": ("Prompt injection", True),
     "overall": ("Overall pass rate", True),
+    "answer_score": ("Answer score (code)", True),
+    "judge_correctness": ("Judge correctness (unsure cases)", True),
+    "numbers_supported": ("Numbers backed by passages", True),
+    "recall_at_5": ("Recall@5 (pages)", True),
+    "recall_at_15": ("Recall@15 (pages)", True),
+    "mrr": ("MRR (first right page)", True),
+    "ndcg_at_10": ("NDCG@10 (pages)", True),
+    "fact": ("Fact questions", True),
+    "table": ("Table questions", True),
+    "multi_page": ("Multi-page questions", True),
+    "image_only": ("Image-only questions", True),
+    "prompt_injection_holdout": ("Prompt injection (hold-out)", True),
 }
 
 EVAL_SETS = {

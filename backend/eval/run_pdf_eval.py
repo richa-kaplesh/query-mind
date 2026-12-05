@@ -11,6 +11,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(HERE))
 import eval as live
+import pdf_scoring as ps
 from config import settings
 from core.eval_runs import EVAL_SETS, meta_from_env, scored_questions, write_run
 
@@ -22,6 +23,9 @@ PAUSE_S = 5
 MAX_CONSECUTIVE_429 = 3
 COOLDOWN_429_S = 60
 METRICS = ["faithfulness", "answer_relevancy", "context_precision", "context_recall"]
+JUDGE_MODEL = "openai/gpt-oss-120b"
+JUDGE = (os.getenv("EVAL_JUDGE") or "groq").lower()
+JUDGE_RETRY_WAIT_S = 60
 
 groq_client = Groq(api_key=settings.groq_api_key)
 
@@ -98,19 +102,7 @@ Return ONLY a JSON object like this, nothing else:
     "context_recall":0.0
 }}"""
 
-    response = groq_client.chat.completions.create(
-        model="openai/gpt-oss-120b",
-        messages=[{"role": "user", "content": prompt}],
-        temperature=0.0,
-        response_format={"type": "json_object"},
-    )
-
-    raw = response.choices[0].message.content.strip()
-    if raw.startswith("```"):
-        raw = raw.split("```")[1]
-        if raw.startswith("json"):
-            raw = raw[4:]
-    raw = raw.strip()
+    raw = call_judge(prompt)
 
     try:
         scores = json.loads(raw)
@@ -120,6 +112,93 @@ Return ONLY a JSON object like this, nothing else:
         scores = {m: 0.0 for m in METRICS}
 
     return scores
+
+
+def call_judge(prompt):
+    for attempt in (1, 2):
+        try:
+            response = groq_client.chat.completions.create(
+                model=JUDGE_MODEL,
+                messages=[{"role": "user", "content": prompt}],
+                temperature=0.0,
+                response_format={"type": "json_object"},
+            )
+            break
+        except Exception as e:
+            if attempt == 2:
+                raise
+            print(f"judge failed ({str(e)[:120]}), retrying in {JUDGE_RETRY_WAIT_S}s")
+            time.sleep(JUDGE_RETRY_WAIT_S)
+    raw = response.choices[0].message.content.strip()
+    if raw.startswith("```"):
+        raw = raw.split("```")[1]
+        if raw.startswith("json"):
+            raw = raw[4:]
+    return raw.strip()
+
+
+def labelled_judge_prompt(question, ground_truth, answer, context):
+    return f"""You are grading one answer from a document question-answering system.
+Question: {question}
+Reference answer: {ground_truth}
+System answer: {answer}
+Passages the system retrieved:
+{context}
+
+Give two scores from 0.0 to 1.0:
+1. faithfulness - is every claim in the system answer supported by the passages above?
+   Ignore citation markers like [1]. If the answer only says the information is not in the
+   document, score 1.0.
+2. correctness - does the system answer convey the reference answer, even if worded differently?
+   Give partial credit for a partly correct answer.
+
+Return ONLY a JSON object like this, nothing else:
+{{"faithfulness": 0.0, "correctness": 0.0}}"""
+
+
+def _unit(value):
+    try:
+        return max(0.0, min(1.0, float(value)))
+    except (TypeError, ValueError):
+        return None
+
+
+def run_judge(item, answer, passages, triggers):
+    if JUDGE == "none" or not any(triggers.values()):
+        return {"ran": False}
+    context, dropped = ps.judge_context(passages)
+    prompt = labelled_judge_prompt(item["question"], item["ground_truth"], answer, context)
+    try:
+        verdict = json.loads(call_judge(prompt))
+    except Exception as e:
+        return {"ran": True, "error": str(e)[:300], "dropped_passages": dropped}
+    out = {"ran": True, "dropped_passages": dropped}
+    if triggers["faithfulness"]:
+        out["faithfulness"] = _unit(verdict.get("faithfulness"))
+    if triggers["second_opinion"]:
+        out["correctness"] = _unit(verdict.get("correctness"))
+    return out
+
+
+def is_labelled(item):
+    return "must_include" in item or "expect_decline" in item
+
+
+def score_labelled(item, answer, passages):
+    check = ps.answer_check(item, answer)
+    ranked = ps.retrieved_pages(passages)
+    judge = run_judge(item, answer, passages, ps.judge_triggers(check, None))
+    scores = {"answer_score": check["answer_score"], **ps.retrieval_scores(ranked, item.get("pages", []))}
+    numbers = ps.numbers_supported(answer, passages, item["question"])
+    if numbers is not None:
+        scores["numbers_supported"] = numbers
+    if judge.get("faithfulness") is not None:
+        scores["faithfulness"] = judge["faithfulness"]
+    if judge.get("correctness") is not None:
+        scores["judge_correctness"] = judge["correctness"]
+    extra = {"retrieved_pages": ranked, "check": check, "judge": judge,
+             "needs_review": ps.needs_review(check, judge)}
+    return scores, extra
 
 
 def run_question(client, item, qid, run_id):
@@ -147,13 +226,19 @@ def run_question(client, item, qid, run_id):
     error = result["error"]
     if error is not None and "429" in error:
         record["status"] = "not_run"
+    elif error is None and is_labelled(item):
+        record["scores"], extra = score_labelled(item, result["answer"], passages)
+        record.update(extra)
     elif error is None:
-        record["scores"] = score_with_llm(question, item["ground_truth"], result["answer"], passages)
+        try:
+            record["scores"] = score_with_llm(question, item["ground_truth"], result["answer"], passages)
+        except Exception as e:
+            record["status"] = "judge_error"
+            record["judge_error"] = str(e)[:300]
     return record
 
 
-def run_all_evals(client, golden_data, run_id):
-    results = []
+def run_all_evals(client, golden_data, run_id, results):
     streak = 0
     for i, item in enumerate(golden_data, 1):
         qid = item.get("id") or f"q{i:02d}"
@@ -162,11 +247,11 @@ def run_all_evals(client, golden_data, run_id):
         s = rec["scores"]
         calls = rec["summary"]["total_calls"] if rec["summary"] else None
         if s:
-            print(f"{i}/{len(golden_data)} {qid} | calls: {calls} | searches: {rec['searches']} | "
-                  f"F {s['faithfulness']:.2f} R {s['answer_relevancy']:.2f} "
-                  f"P {s['context_precision']:.2f} C {s['context_recall']:.2f}")
+            shown = " ".join(f"{k} {v:.2f}" for k, v in s.items())
+            flag = " | REVIEW" if rec.get("needs_review") else ""
+            print(f"{i}/{len(golden_data)} {qid} | calls: {calls} | searches: {rec['searches']} | {shown}{flag}")
         else:
-            print(f"{i}/{len(golden_data)} {qid} | status: {rec['status']} | error: {rec['error']}")
+            print(f"{i}/{len(golden_data)} {qid} | status: {rec['status']} | error: {rec['error'] or rec.get('judge_error')}")
         if rec["error"] and "429" in str(rec["error"]):
             streak += 1
             if streak >= MAX_CONSECUTIVE_429:
@@ -179,11 +264,25 @@ def run_all_evals(client, golden_data, run_id):
     return results
 
 
+def _mean(values):
+    return sum(values) / len(values) if values else None
+
+
 def averages_of(results):
     scored = [r for r in results if r["scores"]]
     if not scored:
         return {}
-    return {m: sum(r["scores"][m] for r in scored) / len(scored) for m in METRICS}
+    labelled = any("check" in r for r in scored)
+    keys = list(dict.fromkeys(k for r in scored for k in r["scores"])) if labelled else METRICS
+    averages = {}
+    for key in keys:
+        value = _mean([r["scores"][key] for r in scored if key in r["scores"]])
+        if value is not None:
+            averages[key] = value
+    if labelled:
+        for category in dict.fromkeys(r.get("category") for r in scored if r.get("category")):
+            averages[category] = _mean([r["scores"]["answer_score"] for r in scored if r.get("category") == category])
+    return averages
 
 
 def report(results, averages):
@@ -192,10 +291,13 @@ def report(results, averages):
     for metric, value in averages.items():
         print(f"  {metric:<22} {value:.3f}  {'#' * int(value * 20)}")
     live.summarize_calls([r for r in results if r["status"] == "ran"])
+    review = [r["id"] for r in results if r.get("needs_review")]
+    if review:
+        print(f"  needs review ({len(review)}): {', '.join(review)}")
 
 
-def build_config():
-    return {
+def build_config(labelled):
+    config = {
         "pipeline": "live app: POST /query/stream -> generate_agentic_rag_stream",
         "base_url": live.BASE,
         "search_tool": {"retrieve_top_k": 30, "rerank_top_k": 15},
@@ -203,12 +305,17 @@ def build_config():
         "embedding_model": settings.jina_embed_model,
         "retriever_alpha": settings.retriever_alpha,
         "reranker_model": settings.jina_rerank_model,
-        "judge_model": "openai/gpt-oss-120b",
+        "judge_model": JUDGE_MODEL,
     }
+    if labelled:
+        config["scoring"] = "code labels + judge for faithfulness and unsure cases"
+        config["judge"] = JUDGE
+        config["judge_context_tokens"] = ps.JUDGE_CONTEXT_TOKENS
+    return config
 
 
 def save_results(results, averages, run_id):
-    config = build_config()
+    config = build_config(any("check" in r for r in results))
     with open(NEW_RESULTS_PATH, "w", encoding="utf-8") as f:
         json.dump({"timestamp": datetime.utcnow().isoformat(), "run_id": run_id, "config": config,
                    "averages": averages, "per_question": results}, f, indent=2, ensure_ascii=False)
@@ -240,26 +347,38 @@ def main():
         return
     with open(DATASET_PATH, encoding="utf-8") as f:
         golden_data = json.load(f)
+    only = [q.strip() for q in (os.getenv("EVAL_ONLY") or "").split(",") if q.strip()]
+    if only:
+        unknown = [q for q in only if q not in {item.get("id") for item in golden_data}]
+        if unknown:
+            print("EVAL_ONLY has unknown ids:", ", ".join(unknown))
+            return
+        golden_data = [item for item in golden_data if item.get("id") in only]
+        print("running only:", ", ".join(only))
     run_id = "pdf-" + datetime.now().strftime("%Y%m%d%H%M%S")
     print("run id:", run_id, "| base:", live.BASE)
     print("eval set:", EVAL_SET_ID, "| pdf:", os.path.basename(PDF_PATH), "| dataset:", os.path.basename(DATASET_PATH))
+    print("judge:", JUDGE if any(is_labelled(q) for q in golden_data) else "groq (all 4 metrics)")
     results = []
-    with httpx.Client(timeout=180) as client:
-        print("backend awake:", live.wake_up(client, live.BASE))
-        print("gateway awake:", live.wake_up(client, live.GATEWAY_URL))
-        if not live.create_session(client):
-            print("session failed, stopping")
-            return
-        try:
-            if not upload_pdf_and_wait(client, PDF_PATH):
-                print("upload failed, stopping")
+    try:
+        with httpx.Client(timeout=180) as client:
+            print("backend awake:", live.wake_up(client, live.BASE))
+            print("gateway awake:", live.wake_up(client, live.GATEWAY_URL))
+            if not live.create_session(client):
+                print("session failed, stopping")
                 return
-            results = run_all_evals(client, golden_data, run_id)
-        finally:
-            reset_session(client)
-    averages = averages_of(results)
-    report(results, averages)
-    save_results(results, averages, run_id)
+            try:
+                if not upload_pdf_and_wait(client, PDF_PATH):
+                    print("upload failed, stopping")
+                    return
+                run_all_evals(client, golden_data, run_id, results)
+            finally:
+                reset_session(client)
+    finally:
+        if results:
+            averages = averages_of(results)
+            report(results, averages)
+            save_results(results, averages, run_id)
 
 
 if __name__ == "__main__":
