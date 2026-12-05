@@ -1,8 +1,10 @@
 import type { RunSummary } from "../types";
 import { baselineOptions, formatRunDate, groupRuns } from "./evalMath";
+import { pinnedBaseline } from "./runNotes";
 
 function optionLabel(r: RunSummary): string {
-  return `${r.name} — ${formatRunDate(r.created_at)} (${r.id})`;
+  const tag = pinnedBaseline(r.eval_set.id) === r.id ? " ★ baseline" : "";
+  return `${r.name} — ${formatRunDate(r.created_at)} (${r.id})${tag}`;
 }
 
 export default function RunPicker({ runs, run, baselineId, onRun, onBaseline }: {

@@ -3,7 +3,8 @@ import { useSearchParams } from "react-router-dom";
 import { useJson } from "../api";
 import type { RunDetail, RunSummary } from "../types";
 import { EmptyState, ErrorState, Skeleton } from "../StateViews";
-import { comparable, defaultBaseline, pickMetricCards, runsOfSet } from "./evalMath";
+import { baselineFor, comparable, defaultBaseline, formatRunDate, pickMetricCards, runsOfSet } from "./evalMath";
+import { readableNotes } from "./runNotes";
 import RunPicker from "./RunPicker";
 import MetricCard from "./MetricCard";
 import FixCard, { ChangeTags } from "./FixCard";
@@ -54,6 +55,8 @@ export default function EvaluationsTab() {
   const visibleMetrics = showAllMetrics ? [...cards.shown, ...cards.rest] : cards.shown;
   const d = detail.data && detail.data.id === run.id ? detail.data : null;
   const bd = baseDetail.data && baseline && baseDetail.data.id === baseline.id ? baseDetail.data : null;
+  const pinned = baselineFor(runs, run);
+  const notes = d ? readableNotes(d.id, d.notes, d.config_changes) : null;
 
   return (
     <div className="lg-evals">
@@ -69,6 +72,23 @@ export default function EvaluationsTab() {
         {run.eval_set.name} · {run.doc_type.toUpperCase()} · {run.eval_set.question_count} questions
         {!showDeltas && <span className="lg-muted"> · only one run in this set</span>}
       </p>
+
+      {pinned && (
+        <div className={`lg-baseline-banner${pinned.id === run.id ? " lg-baseline-banner--self" : ""}`}>
+          <span className="lg-baseline-badge">★ Baseline</span>
+          {pinned.id === run.id ? (
+            <span>
+              This run is the current baseline for <strong>{run.eval_set.name}</strong>.
+              New runs in this set are compared against it.
+              {baseline && <> Below, it is compared with the earlier run <strong>{baseline.name}</strong>.</>}
+            </span>
+          ) : (
+            <span>
+              Current baseline for this set: <strong>{pinned.name}</strong> ({pinned.id}, {formatRunDate(pinned.created_at)}).
+            </span>
+          )}
+        </div>
+      )}
 
       <div className="lg-metrics lg-metrics--evals">
         {visibleMetrics.map(m => {
@@ -101,8 +121,8 @@ export default function EvaluationsTab() {
       {detail.error && <ErrorState message={detail.error} onRetry={detail.reload} />}
       {d && (
         <>
-          {d.notes ? (
-            <FixCard notes={d.notes} changes={d.config_changes} />
+          {notes ? (
+            <FixCard notes={notes} />
           ) : (
             d.config_changes.length > 0 && <ChangeTags changes={d.config_changes} />
           )}

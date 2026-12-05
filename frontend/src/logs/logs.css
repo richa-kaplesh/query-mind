@@ -280,33 +280,101 @@
 .lg-spark-line { fill: none; stroke: var(--neutral-line); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
 .lg-spark-dot { fill: var(--accent); stroke: var(--surface); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
 
-.lg-fix-list { display: grid; gap: var(--space-3); }
-.lg-fix-item dt {
-  font-size: var(--fs-xs);
+.lg-fix-headline {
+  font-size: var(--fs-md);
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--text-secondary);
+  color: var(--heading);
+  line-height: 1.5;
+  margin-bottom: var(--space-4);
 }
-.lg-fix-item dd { font-size: var(--fs-base); color: var(--heading); line-height: 1.55; }
 
-.lg-fix-result {
-  margin-top: var(--space-3);
-  background: var(--tint);
-  border-left: 3px solid var(--accent);
+.lg-note-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: var(--space-3);
+}
+
+.lg-note {
+  --note-color: var(--accent);
+  --note-bg: var(--tint);
+  background: var(--note-bg);
+  border-left: 3px solid var(--note-color);
   border-radius: var(--radius-sm);
   padding: var(--space-3) var(--space-4);
 }
 
-.lg-fix-result-label {
+.lg-note--problem { --note-color: var(--danger); --note-bg: var(--danger-bg); }
+.lg-note--cause { --note-color: var(--warning); --note-bg: var(--warning-bg); }
+.lg-note--fix { --note-color: var(--accent); --note-bg: var(--tint); }
+.lg-note--result { --note-color: var(--success); --note-bg: var(--success-bg); }
+.lg-note--open { --note-color: var(--text-secondary); --note-bg: transparent; border: 1px dashed var(--card-border); border-left: 3px solid var(--note-color); }
+
+.lg-note-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+.lg-note-title {
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  color: var(--note-color);
+}
+
+.lg-note-hint {
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.lg-note-list {
+  margin: 0;
+  padding-left: 1.1em;
+  display: grid;
+  gap: var(--space-2);
+}
+
+.lg-note-list li {
+  font-size: var(--fs-base);
+  line-height: 1.55;
+  color: var(--heading);
+}
+
+.lg-note-list li::marker { color: var(--note-color); }
+
+.lg-baseline-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  font-size: var(--fs-sm);
+  color: var(--heading);
+  background: var(--surface);
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-md);
+  padding: var(--space-2) var(--space-3);
+  line-height: 1.5;
+}
+
+.lg-baseline-banner--self {
+  background: var(--tag-bg);
+  border-color: transparent;
+}
+
+.lg-baseline-badge {
   font-size: var(--fs-xs);
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  color: var(--accent);
+  color: var(--tag-text);
+  background: var(--tag-bg);
+  border-radius: var(--radius-sm);
+  padding: 2px var(--space-2);
 }
 
-.lg-fix-result p { font-size: var(--fs-md); font-weight: 600; color: var(--heading); margin-top: var(--space-1); }
+.lg-baseline-banner--self .lg-baseline-badge { background: var(--surface); }
 
 .lg-tags {
   list-style: none;
@@ -316,7 +384,6 @@
   margin-top: var(--space-3);
 }
 
-.lg-fix-item .lg-tags { margin-top: var(--space-1); }
 
 .lg-tag {
   font-size: var(--fs-xs);

@@ -1,4 +1,5 @@
 import type { Metric, RunQuestion, RunSummary } from "../types";
+import { pinnedBaseline } from "./runNotes";
 
 export const MAX_METRIC_CARDS = 4;
 const OVERALL = "overall";
@@ -27,7 +28,18 @@ export function baselineOptions(runs: RunSummary[], run: RunSummary): RunSummary
   return runs.filter(r => comparable(r, run) && r.id !== run.id).sort(byDateDesc);
 }
 
+export function baselineFor(runs: RunSummary[], run: RunSummary): RunSummary | null {
+  const id = pinnedBaseline(run.eval_set.id);
+  return runs.find(r => r.id === id && comparable(r, run)) ?? null;
+}
+
 export function defaultBaseline(runs: RunSummary[], run: RunSummary): string | null {
+  const pinned = baselineFor(runs, run);
+  if (pinned && pinned.id !== run.id && pinned.created_at < run.created_at) return pinned.id;
+  if (pinned && pinned.id === run.id) {
+    const earlier = runsOfSet(runs, run).filter(r => r.created_at < run.created_at);
+    if (earlier.length > 0) return earlier[earlier.length - 1].id;
+  }
   const first = runsOfSet(runs, run).find(r => r.id !== run.id);
   return first ? first.id : null;
 }
